@@ -1,7 +1,7 @@
 'use client';
 import { useEffect, useState } from 'react';
 import { useRouter } from 'next/navigation';
-import { auth } from '@/lib/auth';
+import { supabase } from '@/lib/supabase';
 import { WILAYAS, calculateShipmentPrice, calculateDeliveryTime, generateTrackingCode } from '@/lib/store';
 import { type Profile } from '@/lib/supabase';
 import { createShipment, notifyDrivers } from '@/lib/db';
@@ -15,6 +15,7 @@ export default function NewShipmentPage() {
   const [loading, setLoading] = useState(false);
   const [success, setSuccess] = useState('');
   const [error, setError] = useState('');
+  const [profileLoading, setProfileLoading] = useState(true);
 
   const [form, setForm] = useState({
     description: '', weight_kg: '1', quantity: '1',
@@ -26,14 +27,31 @@ export default function NewShipmentPage() {
     distance_km: '',
   });
 
-useEffect(() => {
+  useEffect(() => {
     const initAuth = async () => {
-      const user = await auth.getCurrentUser();
-      setProfile(user);
+      setProfileLoading(true);
+      try {
+        // ✅ Get auth user directly from Supabase
+        const { data: { user: authUser } } = await supabase.auth.getUser();
+        if (!authUser) {
+          router.push('/login');
+          return;
+        }
+        // ✅ Get profile from DB
+        const { data: profileData } = await supabase
+          .from('profiles')
+          .select('*')
+          .eq('id', authUser.id)
+          .single();
+        setProfile(profileData as Profile);
+      } catch (e) {
+        setError('Failed to load your profile. Please refresh.');
+      } finally {
+        setProfileLoading(false);
+      }
     };
     initAuth();
-  }, []);
-  
+  }, [router]);
 
   const set = (k: string, v: string | number) => setForm(f => ({ ...f, [k]: v }));
 
@@ -57,8 +75,15 @@ useEffect(() => {
 
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
-    if (!profile) return;
-    setLoading(true); setError('');
+
+    // ✅ Clear error and check profile
+    setError('');
+    if (!profile) {
+      setError('Session expired. Please refresh the page and try again.');
+      return;
+    }
+
+    setLoading(true);
 
     try {
       const fromWilaya = WILAYAS.find(w => w.id === parseInt(form.from_wilaya));
@@ -90,16 +115,15 @@ useEffect(() => {
         estimated_delivery: new Date(Date.now() + 3 * 24 * 60 * 60 * 1000).toISOString().split('T')[0],
       });
 
-      // Notify all drivers
       await notifyDrivers(
         `📦 New delivery available: ${code} · ${fromWilaya?.name_fr ?? '—'} → ${toWilaya?.name_fr ?? '—'}`,
         shipment.id
       );
 
       setSuccess(code);
-      setLoading(false);
     } catch (err: unknown) {
-      setError(err instanceof Error ? err.message : 'Failed to create shipment');
+      setError(err instanceof Error ? err.message : 'Failed to create shipment. Please try again.');
+    } finally {
       setLoading(false);
     }
   }
@@ -115,6 +139,7 @@ useEffect(() => {
     outline: 'none',
     fontFamily: 'Inter, sans-serif',
   };
+
   const labelStyle = {
     color: 'var(--dash-text-muted)',
     fontSize: '0.82rem',
@@ -123,6 +148,14 @@ useEffect(() => {
     display: 'block' as const,
     marginBottom: '6px',
   };
+
+  // ✅ Show loading state while fetching profile
+  if (profileLoading) return (
+    <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', minHeight: '300px', flexDirection: 'column', gap: '12px' }}>
+      <div style={{ fontSize: '2rem' }}>⏳</div>
+      <p className="dash-text-muted" style={{ fontFamily: 'Outfit, sans-serif' }}>Loading your profile…</p>
+    </div>
+  );
 
   if (success) return (
     <div style={{ maxWidth: '560px', margin: '0 auto', paddingTop: '32px' }}>
@@ -153,11 +186,11 @@ useEffect(() => {
         <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '10px' }}>
           {[
             { label: 'Packages', value: `${form.quantity || 1} unit${parseInt(form.quantity) > 1 ? 's' : ''}` },
-            { label: 'Weight', value: `${form.weight_kg} kg` },
-            { label: 'From', value: WILAYAS.find(w => w.id === parseInt(form.from_wilaya))?.name_fr ?? '—' },
-            { label: 'To',   value: WILAYAS.find(w => w.id === parseInt(form.to_wilaya))?.name_fr ?? '—' },
+            { label: 'Weight',   value: `${form.weight_kg} kg` },
+            { label: 'From',     value: WILAYAS.find(w => w.id === parseInt(form.from_wilaya))?.name_fr ?? '—' },
+            { label: 'To',       value: WILAYAS.find(w => w.id === parseInt(form.to_wilaya))?.name_fr ?? '—' },
             ...(form.distance_km ? [{ label: 'Distance', value: `${form.distance_km} km` }] : []),
-            { label: 'Payment', value: form.payment_method.toUpperCase() },
+            { label: 'Payment',  value: form.payment_method.toUpperCase() },
             ...(price ? [{ label: 'Total Price', value: `${price.total.toLocaleString('fr-DZ')} DZD` }] : []),
           ].map(d => (
             <div key={d.label} className="dash-card-sm" style={{ padding: '12px 14px' }}>
@@ -170,50 +203,8 @@ useEffect(() => {
 
       <div style={{ display: 'flex', gap: '12px', justifyContent: 'center', flexWrap: 'wrap' }}>
         <button onClick={() => setSuccess('')} className="btn-primary">📦 Book Another</button>
-        <button
-          onClick={() => {
-            const fromName = WILAYAS.find(w => w.id === parseInt(form.from_wilaya))?.name_fr ?? '—';
-            const toName   = WILAYAS.find(w => w.id === parseInt(form.to_wilaya))?.name_fr ?? '—';
-            const dt = calculateDeliveryTime(parseInt(form.from_wilaya), parseInt(form.to_wilaya), form.distance_km ? parseFloat(form.distance_km) : undefined);
-            const win = window.open('', '_blank');
-            if (!win) return;
-            win.document.write(`<!DOCTYPE html><html><head><meta charset='utf-8'><title>Receipt ${success}</title><style>
-              body{font-family:Arial,sans-serif;max-width:600px;margin:40px auto;color:#0A1628;}
-              .header{text-align:center;border-bottom:3px solid #F97316;padding-bottom:20px;margin-bottom:28px;}
-              .logo{font-size:1.6rem;font-weight:900;color:#0A1628;} .logo span{color:#F97316;}
-              h2{font-size:1rem;color:#475569;font-weight:400;margin-top:6px;}
-              .code{font-size:1.3rem;font-weight:700;color:#F97316;letter-spacing:2px;margin:10px 0;}
-              table{width:100%;border-collapse:collapse;margin-top:16px;}
-              tr{border-bottom:1px solid #E2E8F0;} td{padding:10px 4px;font-size:0.9rem;}
-              td:first-child{color:#64748B;} td:last-child{font-weight:600;text-align:right;}
-              .total-row td{font-size:1.1rem;color:#F97316;font-weight:800;border-top:2px solid #F97316;}
-              .footer{margin-top:32px;text-align:center;color:#94A3B8;font-size:0.78rem;}
-              @media print{button{display:none}}
-            </style></head><body>
-              <div class='header'><div class='logo'>Fret<span>-DZ</span></div><h2>Shipment Receipt</h2><div class='code'>${success}</div></div>
-              <table>
-                <tr><td>From</td><td>${fromName}</td></tr>
-                <tr><td>To</td><td>${toName}</td></tr>
-                <tr><td>Packages</td><td>${form.quantity || 1} unit(s)</td></tr>
-                <tr><td>Weight</td><td>${form.weight_kg} kg</td></tr>
-                ${form.distance_km ? `<tr><td>Distance</td><td>${form.distance_km} km</td></tr>` : ''}
-                <tr><td>Est. Delivery</td><td>${dt.icon} ${dt.label}</td></tr>
-                <tr><td>Payment</td><td>${form.payment_method.toUpperCase()}</td></tr>
-                ${price ? `<tr><td>Subtotal</td><td>${price.subtotal.toLocaleString('fr-DZ')} DZD</td></tr>` : ''}
-                ${price ? `<tr><td>Platform Fee (10%)</td><td>${price.commission.toLocaleString('fr-DZ')} DZD</td></tr>` : ''}
-                ${price ? `<tr class='total-row'><td>Total</td><td>${price.total.toLocaleString('fr-DZ')} DZD</td></tr>` : ''}
-              </table>
-              <div class='footer'>Issued by FRET-DZ Platform · ${new Date().toLocaleDateString('fr-DZ')} · contact@fret-dz.com</div>
-              <br/><button onclick='window.print()' style='margin:16px auto;display:block;padding:10px 28px;background:#F97316;color:white;border:none;border-radius:8px;font-size:1rem;cursor:pointer;'>🖨️ Print / Save PDF</button>
-            </body></html>`);
-            win.document.close();
-          }}
-          className="dash-tag"
-          style={{ borderRadius: '50px', padding: '12px 24px', color: 'var(--dash-text)', cursor: 'pointer', fontFamily: 'Outfit, sans-serif', fontWeight: 600, border: '1px solid var(--dash-border)', display: 'inline-flex', alignItems: 'center', gap: '8px' }}
-        >
-          🧾 Download Receipt
-        </button>
-        <button onClick={() => router.push('/dashboard/company/shipments')} className="dash-tag" style={{ borderRadius: '50px', padding: '12px 24px', color: 'var(--dash-text)', cursor: 'pointer', fontFamily: 'Outfit, sans-serif', fontWeight: 600, border: '1px solid var(--dash-border)' }}>
+        <button onClick={() => router.push('/dashboard/company/shipments')} className="dash-tag"
+          style={{ borderRadius: '50px', padding: '12px 24px', color: 'var(--dash-text)', cursor: 'pointer', fontFamily: 'Outfit, sans-serif', fontWeight: 600, border: '1px solid var(--dash-border)' }}>
           📋 View All Shipments
         </button>
       </div>
@@ -246,8 +237,7 @@ useEffect(() => {
                   <div>
                     <label style={labelStyle}>Number of Packages</label>
                     <input type="number" min="1" step="1" required value={form.quantity}
-                      onChange={e => set('quantity', e.target.value)} style={inputStyle}
-                      placeholder="1"
+                      onChange={e => set('quantity', e.target.value)} style={inputStyle} placeholder="1"
                       onFocus={e => (e.currentTarget.style.borderColor = '#F97316')}
                       onBlur={e => (e.currentTarget.style.borderColor = 'var(--dash-border)')} />
                   </div>
@@ -267,7 +257,8 @@ useEffect(() => {
               <div style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
                 <div>
                   <label style={labelStyle}>From Wilaya</label>
-                  <select required value={form.from_wilaya} onChange={e => set('from_wilaya', e.target.value)} style={{ ...inputStyle, cursor: 'pointer' }}
+                  <select required value={form.from_wilaya} onChange={e => set('from_wilaya', e.target.value)}
+                    style={{ ...inputStyle, cursor: 'pointer' }}
                     onFocus={e => (e.currentTarget.style.borderColor = '#F97316')}
                     onBlur={e => (e.currentTarget.style.borderColor = 'var(--dash-border)')}>
                     <option value="">Select origin wilaya</option>
@@ -276,7 +267,8 @@ useEffect(() => {
                 </div>
                 <div>
                   <label style={labelStyle}>To Wilaya</label>
-                  <select required value={form.to_wilaya} onChange={e => set('to_wilaya', e.target.value)} style={{ ...inputStyle, cursor: 'pointer' }}
+                  <select required value={form.to_wilaya} onChange={e => set('to_wilaya', e.target.value)}
+                    style={{ ...inputStyle, cursor: 'pointer' }}
                     onFocus={e => (e.currentTarget.style.borderColor = '#F97316')}
                     onBlur={e => (e.currentTarget.style.borderColor = 'var(--dash-border)')}>
                     <option value="">Select destination wilaya</option>
@@ -285,36 +277,36 @@ useEffect(() => {
                 </div>
                 <div>
                   <label style={labelStyle}>Pickup Address</label>
-                  <input value={form.pickup_address} onChange={e => set('pickup_address', e.target.value)} placeholder="Street, city" style={inputStyle}
+                  <input value={form.pickup_address} onChange={e => set('pickup_address', e.target.value)}
+                    placeholder="Street, city" style={inputStyle}
                     onFocus={e => (e.currentTarget.style.borderColor = '#F97316')}
                     onBlur={e => (e.currentTarget.style.borderColor = 'var(--dash-border)')} />
                 </div>
                 <div>
                   <label style={labelStyle}>Delivery Address</label>
-                  <input value={form.delivery_address} onChange={e => set('delivery_address', e.target.value)} placeholder="Street, city" style={inputStyle}
+                  <input value={form.delivery_address} onChange={e => set('delivery_address', e.target.value)}
+                    placeholder="Street, city" style={inputStyle}
                     onFocus={e => (e.currentTarget.style.borderColor = '#F97316')}
                     onBlur={e => (e.currentTarget.style.borderColor = 'var(--dash-border)')} />
                 </div>
                 <div>
                   <label style={labelStyle}>Delivery Distance (km) <span className="dash-text-faint" style={{ fontWeight: 400 }}>— optional</span></label>
                   <input type="number" min="1" step="1" value={form.distance_km}
-                    onChange={e => set('distance_km', e.target.value)} placeholder="e.g. 120"
-                    style={inputStyle}
+                    onChange={e => set('distance_km', e.target.value)} placeholder="e.g. 120" style={inputStyle}
                     onFocus={e => (e.currentTarget.style.borderColor = '#F97316')}
                     onBlur={e => (e.currentTarget.style.borderColor = 'var(--dash-border)')} />
                 </div>
               </div>
             </div>
 
-            {/* Payment Method */}
             <div className="dash-card" style={{ padding: '22px' }}>
               <h3 className="dash-text" style={{ fontFamily: 'Outfit, sans-serif', fontWeight: 700, marginBottom: '16px', fontSize: '1rem' }}>💳 Payment Method</h3>
               <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '10px' }}>
                 {[
                   { value: 'baridimob', label: 'BaridiMob', icon: '📱' },
-                  { value: 'cib', label: 'CIB Card', icon: '💳' },
-                  { value: 'ccp', label: 'CCP', icon: '🏦' },
-                  { value: 'cash', label: 'Cash', icon: '💵' },
+                  { value: 'cib',       label: 'CIB Card',  icon: '💳' },
+                  { value: 'ccp',       label: 'CCP',       icon: '🏦' },
+                  { value: 'cash',      label: 'Cash',      icon: '💵' },
                 ].map(pm => (
                   <button key={pm.value} type="button" onClick={() => set('payment_method', pm.value)} style={{
                     background: form.payment_method === pm.value ? 'rgba(249,115,22,0.15)' : 'var(--dash-card)',
@@ -331,7 +323,6 @@ useEffect(() => {
 
           {/* Right column */}
           <div style={{ display: 'flex', flexDirection: 'column', gap: '18px' }}>
-            {/* Map */}
             <div className="dash-card" style={{ padding: '22px', flex: 1 }}>
               <h3 className="dash-text" style={{ fontFamily: 'Outfit, sans-serif', fontWeight: 700, marginBottom: '14px', fontSize: '1rem' }}>🗺️ Select Locations on Map</h3>
               <div style={{ height: '340px', borderRadius: '12px', overflow: 'hidden' }}>
@@ -352,10 +343,9 @@ useEffect(() => {
               </p>
             </div>
 
-              {(price || deliveryTime) && (
+            {(price || deliveryTime) && (
               <div style={{ background: 'rgba(249,115,22,0.08)', border: '1px solid rgba(249,115,22,0.25)', borderRadius: '18px', padding: '22px' }}>
                 <h3 className="dash-text" style={{ fontFamily: 'Outfit, sans-serif', fontWeight: 700, marginBottom: '14px', fontSize: '1rem' }}>💰 Price Estimate</h3>
-                {/* Delivery time badge */}
                 {deliveryTime && (
                   <div style={{ display: 'flex', alignItems: 'center', gap: '10px', marginBottom: '14px', padding: '10px 14px', background: 'rgba(34,197,94,0.1)', border: '1px solid rgba(34,197,94,0.25)', borderRadius: '10px' }}>
                     <span style={{ fontSize: '1.3rem' }}>{deliveryTime.icon}</span>
@@ -368,7 +358,7 @@ useEffect(() => {
                 {price && (
                   <div style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
                     {[
-                      { label: 'Base Fare',       value: `${price.breakdown.base.toLocaleString('fr-DZ')} DZD` },
+                      { label: 'Base Fare', value: `${price.breakdown.base.toLocaleString('fr-DZ')} DZD` },
                       { label: `Distance (${price.breakdown.km.toLocaleString('fr-DZ')} km × 3.5)`, value: `${price.breakdown.distance.toLocaleString('fr-DZ')} DZD` },
                       { label: `Weight (${form.weight_kg} kg × 100)`, value: `${price.breakdown.weight.toLocaleString('fr-DZ')} DZD` },
                       ...(price.breakdown.quantity > 0 ? [{ label: `Extra Packages (${(parseInt(form.quantity)||1)-1} × 80)`, value: `${price.breakdown.quantity.toLocaleString('fr-DZ')} DZD` }] : []),
@@ -387,17 +377,22 @@ useEffect(() => {
                   </div>
                 )}
               </div>
-              )}
+            )}
           </div>
         </div>
 
-        {error && <div style={{ marginTop: '16px', background: 'rgba(239,68,68,0.12)', border: '1px solid rgba(239,68,68,0.3)', borderRadius: '12px', padding: '12px 16px', color: '#FCA5A5', fontSize: '0.88rem' }}>{error}</div>}
+        {error && (
+          <div style={{ marginTop: '16px', background: 'rgba(239,68,68,0.12)', border: '1px solid rgba(239,68,68,0.3)', borderRadius: '12px', padding: '12px 16px', color: '#FCA5A5', fontSize: '0.88rem' }}>
+            ⚠️ {error}
+          </div>
+        )}
 
         <div style={{ marginTop: '24px', display: 'flex', gap: '12px' }}>
-          <button type="submit" disabled={loading} className="btn-primary" style={{ opacity: loading ? 0.7 : 1 }}>
-            {loading ? 'Booking…' : '✅ Confirm & Book Shipment'}
+          <button type="submit" disabled={loading || profileLoading} className="btn-primary" style={{ opacity: loading ? 0.7 : 1 }}>
+            {loading ? '⏳ Booking…' : '✅ Confirm & Book Shipment'}
           </button>
-          <button type="button" onClick={() => router.push('/dashboard/company')} className="dash-tag" style={{ borderRadius: '50px', padding: '12px 24px', color: 'var(--dash-text)', cursor: 'pointer', fontFamily: 'Outfit, sans-serif', fontWeight: 600 }}>
+          <button type="button" onClick={() => router.push('/dashboard/company')} className="dash-tag"
+            style={{ borderRadius: '50px', padding: '12px 24px', color: 'var(--dash-text)', cursor: 'pointer', fontFamily: 'Outfit, sans-serif', fontWeight: 600 }}>
             Cancel
           </button>
         </div>

@@ -1,13 +1,7 @@
 import { NextResponse } from 'next/server';
 import type { NextRequest } from 'next/server';
 import { createClient } from '@supabase/supabase-js';
-
-// Public REST API for external companies
-// Auth: Bearer token (Supabase anon key or service key)
-// Endpoints:
-//   GET  /api/v1/shipments         - List shipments (authenticated)
-//   POST /api/v1/shipments         - Create shipment
-//   GET  /api/v1/shipments/[code]  - Get by tracking code (public)
+import { WILAYAS } from '@/lib/store';
 
 const supabase = createClient(
   process.env.NEXT_PUBLIC_SUPABASE_URL!,
@@ -20,7 +14,6 @@ export async function GET(request: NextRequest) {
   const status = searchParams.get('status');
   const limit = parseInt(searchParams.get('limit') ?? '20');
 
-  // API key auth via Bearer token
   const authHeader = request.headers.get('authorization');
   const token = authHeader?.replace('Bearer ', '');
 
@@ -31,7 +24,7 @@ export async function GET(request: NextRequest) {
   try {
     let query = supabase
       .from('shipments')
-      .select('id, tracking_code, status, client_name, description, weight_kg, price, from_wilaya, to_wilaya, pickup_address, delivery_address, estimated_delivery, created_at, updated_at')
+      .select('id, tracking_code, status, client_name, description, weight_kg, price, from_wilaya, to_wilaya, from_wilaya_name, to_wilaya_name, pickup_address, delivery_address, estimated_delivery, created_at, updated_at')
       .limit(limit)
       .order('created_at', { ascending: false });
 
@@ -77,6 +70,10 @@ export async function POST(request: NextRequest) {
       }, { status: 400 });
     }
 
+    // ✅ Resolve wilaya names
+    const fromWilaya = WILAYAS.find(w => w.id === parseInt(from_wilaya));
+    const toWilaya = WILAYAS.find(w => w.id === parseInt(to_wilaya));
+
     const tracking_code = `FDZ-API-${Date.now()}`;
     const price = 1500 + (weight_kg ?? 10) * 120;
     const commission = price * 0.1;
@@ -89,6 +86,8 @@ export async function POST(request: NextRequest) {
         description,
         from_wilaya: parseInt(from_wilaya),
         to_wilaya: parseInt(to_wilaya),
+        from_wilaya_name: fromWilaya?.name_fr ?? null,  // ✅ fixed
+        to_wilaya_name: toWilaya?.name_fr ?? null,      // ✅ fixed
         weight_kg: weight_kg ?? null,
         vehicle_type: vehicle_type ?? 'Camionnette',
         pickup_address: pickup_address ?? null,

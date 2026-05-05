@@ -1,9 +1,8 @@
 // ============================================================
 // FRET-DZ Database Layer — All async Supabase CRUD operations
-// Replaces the localStorage store.ts CRUD methods
 // ============================================================
 import { supabase, type Profile, type Shipment, type ShipmentStatus, type Notification, type DriverLocation } from './supabase';
-import { generateTrackingCode } from './store';
+import { generateTrackingCode, WILAYAS } from './store';
 
 // ── Profiles ──────────────────────────────────────────────
 export async function getProfile(userId: string): Promise<Profile | null> {
@@ -109,17 +108,25 @@ export async function getShipmentByTracking(code: string): Promise<Shipment | nu
 export async function createShipment(
   data: Omit<Shipment, 'id' | 'created_at' | 'status'>
 ): Promise<Shipment> {
+  // ✅ Resolve wilaya names if not already provided
+  const fromWilaya = WILAYAS.find(w => w.id === data.from_wilaya);
+  const toWilaya   = WILAYAS.find(w => w.id === data.to_wilaya);
+
   const payload = {
     ...data,
     tracking_code: data.tracking_code || generateTrackingCode(),
+    from_wilaya_name: data.from_wilaya_name ?? fromWilaya?.name_fr ?? null, // ✅ fixed
+    to_wilaya_name:   data.to_wilaya_name   ?? toWilaya?.name_fr   ?? null, // ✅ fixed
     status: 'pending' as const,
     created_at: new Date().toISOString(),
   };
+
   const { data: created, error } = await supabase
     .from('shipments')
     .insert(payload)
     .select()
     .single();
+
   if (error) throw new Error(error.message);
   return created as Shipment;
 }
@@ -157,12 +164,11 @@ export async function acceptShipment(
       updated_at: new Date().toISOString(),
     })
     .eq('id', shipmentId)
-    .is('driver_id', null)   // prevent double-accept
+    .is('driver_id', null) // prevent double-accept
     .select()
     .single();
   if (error) throw new Error(error.message);
 
-  // Notify company
   const shipment = data as Shipment;
   if (shipment.company_id) {
     await addNotification({
@@ -197,7 +203,6 @@ export async function confirmDelivery(
     .single();
   if (error) throw new Error(error.message);
 
-  // Notify company
   if (companyId) {
     await addNotification({
       user_id: companyId,
@@ -260,8 +265,8 @@ export async function notifyStatusUpdate(
   newStatus: ShipmentStatus
 ): Promise<void> {
   const messages: Partial<Record<ShipmentStatus, string>> = {
-    picked_up: `📦 Your shipment ${shipment.tracking_code} has been picked up!`,
-    in_transit: `🚚 Your shipment ${shipment.tracking_code} is now In Transit.`,
+    picked_up:        `📦 Your shipment ${shipment.tracking_code} has been picked up!`,
+    in_transit:       `🚚 Your shipment ${shipment.tracking_code} is now In Transit.`,
     near_destination: `📍 Your shipment ${shipment.tracking_code} is near the destination!`,
   };
   const msg = messages[newStatus];
@@ -278,14 +283,14 @@ export async function notifyStatusUpdate(
 // ── Driver Locations ───────────────────────────────────────
 export async function upsertDriverLocation(loc: DriverLocation): Promise<void> {
   await supabase.from('driver_locations').insert({
-    driver_id: loc.driver_id,
+    driver_id:  loc.driver_id,
     shipment_id: loc.shipment_id ?? null,
-    latitude: loc.latitude,
-    longitude: loc.longitude,
-    accuracy: loc.accuracy ?? null,
-    heading: loc.heading ?? null,
-    speed: loc.speed ?? null,
-    timestamp: new Date().toISOString(),
+    latitude:   loc.latitude,
+    longitude:  loc.longitude,
+    accuracy:   loc.accuracy ?? null,
+    heading:    loc.heading ?? null,
+    speed:      loc.speed ?? null,
+    timestamp:  new Date().toISOString(),
   });
 }
 
